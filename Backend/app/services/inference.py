@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 from io import BytesIO
+import base64
 import os
 from uuid import uuid4
+from datetime import datetime
 
 import numpy as np
 import torch
@@ -12,7 +14,25 @@ from torchvision import transforms
 from app.models.network import AttentionTumorCNN
 
 
+def resolve_checkpoint_path(checkpoint_path: str) -> str:
+    """Resolve legacy checkpoint names to the trained artifact that exists on disk."""
+    path_aliases = {
+        "artifacts/model.pt": "artifacts/full.pt",
+        "artifacts/first_train/model.pt": "artifacts/full.pt",
+        "artifacts/repeat_experiments/seed_42/baseline.pt": "artifacts/baseline.pt",
+        "artifacts/repeat_experiments/seed_42/attention.pt": "artifacts/attention.pt",
+    }
+
+    resolved_path = path_aliases.get(checkpoint_path, checkpoint_path)
+    if os.path.exists(resolved_path):
+        return resolved_path
+    if os.path.exists(checkpoint_path):
+        return checkpoint_path
+    raise FileNotFoundError(f"No such file or directory: '{checkpoint_path}'")
+
+
 def load_model(checkpoint_path: str) -> AttentionTumorCNN:
+    checkpoint_path = resolve_checkpoint_path(checkpoint_path)
     ckpt = torch.load(checkpoint_path, map_location="cpu")
     model = AttentionTumorCNN(num_classes=ckpt["num_classes"])
     model.load_state_dict(ckpt["state_dict"])
@@ -56,3 +76,167 @@ def save_visual_proof(input_image: Image.Image, attention_map: list[list[float]]
     attn_img.save(attention_path)
 
     return input_path, attention_path
+
+
+def encode_image_to_base64(image: Image.Image | str) -> str:
+    """Encode image to base64 string."""
+    if isinstance(image, str):
+        # If it's a file path, load the image
+        with open(image, "rb") as f:
+            return base64.b64encode(f.read()).decode("utf-8")
+    else:
+        # If it's a PIL Image
+        buffered = BytesIO()
+        image.save(buffered, format="PNG")
+        return base64.b64encode(buffered.getvalue()).decode("utf-8")
+
+
+def generate_attention_heatmap_image(attention_map: list[list[float]], original_image: Image.Image, tumor_detected: bool = False) -> Image.Image:
+    """
+    Generate a colored heatmap from attention map.
+    
+    Args:
+        attention_map: 2D attention heatmap
+        original_image: Original MRI image for resizing
+        tumor_detected: If True, use red/orange gradient; if False, use green/blue gradient
+    """
+    attn_arr = np.array(attention_map, dtype=np.float32)
+    attn_arr = np.clip(attn_arr * 255.0, 0, 255).astype(np.uint8)
+    
+    # Apply colormap for better visualization based on prediction
+    from PIL import ImageOps
+    attn_img = Image.fromarray(attn_arr, mode="L").resize(original_image.size)
+    
+    # Use different color schemes: red for tumor, green for healthy
+    if tumor_detected:
+        # Tumor: blue (low attention) to red (high attention)
+        attn_colored = ImageOps.colorize(attn_img, black="darkblue", white="red")
+    else:
+        # No tumor: blue (low attention) to green (high attention) 
+        attn_colored = ImageOps.colorize(attn_img, black="darkblue", white="lime")
+    
+    return attn_colored
+
+
+def analyze_attention_map(attention_map: list[list[float]], image_size: int = 224) -> tuple[str, str]:
+    """
+    Analyze attention heatmap to estimate tumor region and size.
+    
+    Args:
+        attention_map: 2D attention heatmap (224x224)
+        image_size: Size of the heatmap
+    
+    Returns:
+        (region, size) - Estimated region location and tumor size
+    """
+    attn_arr = np.array(attention_map, dtype=np.float32)
+    
+    # Find pixels above 50% of max attention
+    max_attn = np.max(attn_arr)
+    if max_attn < 0.01:  # No significant attention
+        return "N/A", "N/A"
+    
+    threshold = max_attn * 0.5
+    significant_pixels = np.where(attn_arr > threshold)
+    
+    if len(significant_pixels[0]) == 0:
+        return "N/A", "N/A"
+    
+    # Calculate bounding box
+    min_row, max_row = np.min(significant_pixels[0]), np.max(significant_pixels[0])
+    min_col, max_col = np.min(significant_pixels[1]), np.max(significant_pixels[1])
+    
+    height = max_row - min_row
+    width = max_col - min_col
+    
+    # Estimate size in relative terms
+    area_pixels = height * width
+    area_ratio = area_pixels / (image_size * image_size)
+    
+    if area_ratio < 0.02:
+        size = "Small (<1cm)"
+    elif area_ratio < 0.08:
+        size = "Medium (1-3cm)"
+    else:
+        size = "Large (>3cm)"
+    
+    # Estimate region based on heatmap center location
+    center_row = (min_row + max_row) / 2
+    center_col = (min_col + max_col) / 2
+    
+    # Normalize to 0-1 range
+    norm_row = center_row / image_size
+    norm_col = center_col / image_size
+    
+    # Determine region (anterior/posterior, left/right, superior/inferior)
+    row_region = "Superior" if norm_row < 0.33 else "Middle" if norm_row < 0.67 else "Inferior"
+    col_region = "Left" if norm_col < 0.33 else "Central" if norm_col < 0.67 else "Right"
+    
+    region = f"{row_region}-{col_region}"
+    
+    return region, size
+
+
+def generate_analysis_details(
+    pred_idx: int, 
+    probs: list[float],
+    confidence: float,
+    attention_map: list[list[float]] | None = None,
+) -> tuple[str, str, str, str, str, str]:
+    """Generate detailed analysis text based on prediction."""
+    class_names = ["Glioma", "Meningioma", "No Tumor", "Pituitary"]
+    pred_name = class_names[pred_idx]
+    
+    # Determine if tumor present
+    tumor_present = pred_idx != 2  # 2 = No Tumor
+    
+    # Risk level assessment
+    if not tumor_present:
+        risk_level = "Low"
+        severity = "Minimal"
+    elif confidence > 0.85:
+        risk_level = "High" if tumor_present else "Low"
+        severity = "Critical" if tumor_present else "Minimal"
+    elif confidence > 0.7:
+        risk_level = "Medium"
+        severity = "Moderate"
+    else:
+        risk_level = "Low"
+        severity = "Mild"
+    
+    # Estimate size and region from attention map (if available and tumor detected)
+    if tumor_present and attention_map is not None:
+        region, size = analyze_attention_map(attention_map)
+    else:
+        size = "N/A"
+        region = "N/A"
+    
+    # Tumor type mapping
+    tumor_type = pred_name if tumor_present else None
+    
+    # Generate detailed report
+    if tumor_present:
+        report = f"""
+TUMOR DETECTION REPORT
+======================
+Detected Tumor Type: {pred_name}
+Confidence Level: {confidence:.1%}
+Risk Assessment: {risk_level}
+Severity: {severity}
+Estimated Size: {size}
+
+RECOMMENDATION:
+Immediate medical consultation is recommended for further evaluation and treatment planning.
+"""
+    else:
+        report = f"""
+ANALYSIS REPORT
+===============
+No tumor detected in the provided MRI scan.
+Confidence Level: {confidence:.1%}
+
+RECOMMENDATION:
+Continue with regular follow-up examinations as per medical protocol.
+"""
+    
+    return pred_name, risk_level, severity, size, region, report

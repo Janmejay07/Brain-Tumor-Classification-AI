@@ -15,9 +15,9 @@ const UploadPage = () => {
   const navigate = useNavigate();
 
   const modelOptions = [
-    { value: 'auto', label: 'Latest Trained Model', description: 'Uses artifacts/first_train/model.pt' },
-    { value: 'baseline', label: 'Baseline Model', description: 'Uses artifacts/repeat_experiments/seed_42/baseline.pt' },
-    { value: 'attention', label: 'Attention Model', description: 'Uses artifacts/repeat_experiments/seed_42/attention.pt' },
+    { value: 'auto', label: 'Latest Trained Model', description: 'Uses artifacts/full.pt' },
+    { value: 'baseline', label: 'Baseline Model', description: 'Uses artifacts/baseline.pt' },
+    { value: 'attention', label: 'Attention Model', description: 'Uses artifacts/attention.pt' },
   ];
 
   const handleFileSelect = (file: File) => {

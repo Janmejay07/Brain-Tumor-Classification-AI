@@ -85,10 +85,53 @@ class RepeatExperimentsResponse(BaseModel):
     consistency_figure_paths: list[str]
 
 
+class LocationDetails(BaseModel):
+    laterality: str = Field(description="Left/Right hemisphere")
+    depth: str | None = Field(default=None, description="Superficial/Deep")
+
+
+class VisualizationData(BaseModel):
+    confidence_distribution: dict = Field(description="Tumor vs Healthy confidence")
+    class_probabilities: dict = Field(description="Probabilities for each class")
+    attention_heatmap: list[list[float]] = Field(description="Attention map heatmap")
+
+
+class Metrics(BaseModel):
+    accuracy: float | None = None
+    precision: float | None = None
+    recall: float | None = None
+    f1_score: float | None = None
+
+
 class PredictResponse(BaseModel):
+    # Core prediction
     predicted_index: int
+    prediction: str = Field(description="Predicted class name")
     confidence: float
     probabilities: list[float]
+    class_names: list[str] = Field(default=["Glioma", "Meningioma", "No Tumor", "Pituitary"])
+    
+    # Detailed analysis
+    tumorType: str | None = Field(default=None, description="Type of tumor if detected")
+    riskLevel: str = Field(default="Low", description="Risk level assessment")
+    severity: str = Field(default="Minimal", description="Severity assessment")
+    size: str = Field(default="N/A", description="Estimated tumor size")
+    region: str = Field(default="N/A", description="Tumor region/location")
+    locationDetails: LocationDetails = Field(default=LocationDetails(laterality="Central"))
+    
+    # Visual data
     attention_map: list[list[float]]
     saved_input_path: str | None = None
     saved_attention_path: str | None = None
+    
+    # Rich response data
+    originalImageData: str | None = None
+    heatmapImageData: str | None = None
+    detailedReport: str | None = None
+    visualizationData: VisualizationData | None = None
+    metrics: Metrics | None = None
+    model_name: str = Field(default="Attention-Guided Tumor CNN")
+    
+    # Metadata
+    timestamp: str | None = None
+    processing_time_ms: float | None = None
