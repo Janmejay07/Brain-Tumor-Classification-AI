@@ -5,10 +5,15 @@ import { Brain, AlertTriangle, CheckCircle, Download, ArrowLeft, Activity } from
 import { AnalysisResult } from '../lib/api';
 import VisualizationCharts from '../components/VisualizationCharts';
 
+type AnalysisLocationState = {
+  imageUrl?: string;
+  analysisResult?: AnalysisResult;
+};
+
 const AnalysisPage = () => {
-  const location = useLocation();
+  const location = useLocation() as { state: AnalysisLocationState };
   const navigate = useNavigate();
-  const analysisResult: AnalysisResult | undefined = location.state?.analysisResult;
+  const analysisResult = location.state?.analysisResult;
   const imageUrl = location.state?.imageUrl || analysisResult?.originalImageData;
   const [isAnalyzing, setIsAnalyzing] = useState(!analysisResult);
   const [progress, setProgress] = useState(0);
@@ -28,14 +33,6 @@ const AnalysisPage = () => {
     visualizationData: analysisResult.visualizationData,
     metrics: analysisResult.metrics,
   } : null;
-  const metricEntries = results?.metrics
-    ? [
-        { label: 'Accuracy', value: results.metrics.accuracy },
-        { label: 'Precision', value: results.metrics.precision },
-        { label: 'Recall', value: results.metrics.recall },
-        { label: 'F1 Score', value: results.metrics.f1_score },
-      ].filter((metric): metric is { label: string; value: number } => typeof metric.value === 'number')
-    : [];
 
   useEffect(() => {
     if (!imageUrl) {

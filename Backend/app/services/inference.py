@@ -6,9 +6,10 @@ import os
 from uuid import uuid4
 from datetime import datetime
 
+import matplotlib.cm as cm
 import numpy as np
 import torch
-from PIL import Image
+from PIL import Image, ImageFilter
 from torchvision import transforms
 
 from app.models.network import AttentionTumorCNN
@@ -17,10 +18,13 @@ from app.models.network import AttentionTumorCNN
 def resolve_checkpoint_path(checkpoint_path: str) -> str:
     """Resolve legacy checkpoint names to the trained artifact that exists on disk."""
     path_aliases = {
-        "artifacts/model.pt": "artifacts/full.pt",
-        "artifacts/first_train/model.pt": "artifacts/full.pt",
-        "artifacts/repeat_experiments/seed_42/baseline.pt": "artifacts/baseline.pt",
-        "artifacts/repeat_experiments/seed_42/attention.pt": "artifacts/attention.pt",
+        "artifacts/model.pt": "artifacts/experiments/full.pt",
+        "artifacts/first_train/model.pt": "artifacts/experiments/full.pt",
+        "artifacts/repeat_experiments/seed_42/baseline.pt": "artifacts/experiments/baseline.pt",
+        "artifacts/repeat_experiments/seed_42/attention.pt": "artifacts/experiments/attention.pt",
+        "artifacts/full.pt": "artifacts/experiments/full.pt",
+        "artifacts/baseline.pt": "artifacts/experiments/baseline.pt",
+        "artifacts/attention.pt": "artifacts/experiments/attention.pt",
     }
 
     resolved_path = path_aliases.get(checkpoint_path, checkpoint_path)
@@ -93,29 +97,41 @@ def encode_image_to_base64(image: Image.Image | str) -> str:
 
 def generate_attention_heatmap_image(attention_map: list[list[float]], original_image: Image.Image, tumor_detected: bool = False) -> Image.Image:
     """
-    Generate a colored heatmap from attention map.
-    
+    Generate a focused attention heatmap overlay for better tumor localization.
+
     Args:
         attention_map: 2D attention heatmap
-        original_image: Original MRI image for resizing
-        tumor_detected: If True, use red/orange gradient; if False, use green/blue gradient
+        original_image: Original MRI image for resizing and overlay
+        tumor_detected: If True, use a warmer tumor-focused colormap; otherwise use a cooler colormap.
     """
     attn_arr = np.array(attention_map, dtype=np.float32)
-    attn_arr = np.clip(attn_arr * 255.0, 0, 255).astype(np.uint8)
-    
-    # Apply colormap for better visualization based on prediction
-    from PIL import ImageOps
-    attn_img = Image.fromarray(attn_arr, mode="L").resize(original_image.size)
-    
-    # Use different color schemes: red for tumor, green for healthy
-    if tumor_detected:
-        # Tumor: blue (low attention) to red (high attention)
-        attn_colored = ImageOps.colorize(attn_img, black="darkblue", white="red")
-    else:
-        # No tumor: blue (low attention) to green (high attention) 
-        attn_colored = ImageOps.colorize(attn_img, black="darkblue", white="lime")
-    
-    return attn_colored
+    attn_arr = attn_arr - np.min(attn_arr)
+    if np.max(attn_arr) > 0:
+        attn_arr = attn_arr / np.max(attn_arr)
+
+    # Resize attention map to original image resolution.
+    attn_img = Image.fromarray((attn_arr * 255).astype(np.uint8), mode="L")
+    attn_img = attn_img.resize(original_image.size, resample=Image.BILINEAR)
+    attn_img = attn_img.filter(ImageFilter.GaussianBlur(radius=4))
+
+    attn_norm = np.array(attn_img, dtype=np.float32) / 255.0
+
+    # Focus only on the strongest tumor region, suppressing edge noise.
+    threshold = np.percentile(attn_norm, 92)
+    mask = np.clip((attn_norm - threshold) / (1.0 - threshold + 1e-8), 0.0, 1.0)
+    mask = np.power(mask, 1.2)
+
+    colormap = cm.get_cmap("inferno" if tumor_detected else "magma")
+    heatmap_rgb = (colormap(attn_norm)[:, :, :3] * 255).astype(np.uint8)
+    heatmap_image = Image.fromarray(heatmap_rgb, mode="RGB")
+
+    # Blend only the strongest heatmap areas into the original image.
+    orig_rgb = np.array(original_image.convert("RGB"), dtype=np.float32)
+    heat_rgb = np.array(heatmap_image, dtype=np.float32)
+    alpha = np.expand_dims(mask * 0.9, axis=2)
+    blended = (heat_rgb * alpha + orig_rgb * (1.0 - alpha)).astype(np.uint8)
+
+    return Image.fromarray(blended)
 
 
 def analyze_attention_map(attention_map: list[list[float]], image_size: int = 224) -> tuple[str, str]:
